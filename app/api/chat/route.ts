@@ -293,7 +293,20 @@ export async function POST(request: NextRequest) {
       const comparisonProducts = comparisonRequest ? getComparisonProducts(latestUser) : [];
       const targetedProductQueries = comparisonProducts.length ? buildProductEvidenceQueries(comparisonProducts) : [];
       const plannedQueries = isRolling24HourNewsRequest(latestUser) ? [latestUser] : targetedProductQueries.length ? targetedProductQueries.slice(0,12) : requestPlan.searchQueries.slice(0,2);
-      const batches=await Promise.all(plannedQueries.map((query)=>searchWeb(query)));
+      let batches=await Promise.all(plannedQueries.map((query)=>searchWeb(query)));
+      // If targeted research queries all return empty results, retry once with the user's
+      // complete natural-language question before concluding that web evidence is unavailable.
+      if (batches.every((batch) => batch.results.length === 0)) {
+        try {
+          const fallbackBatch = await searchWeb(latestUser);
+          if (fallbackBatch.results.length) {
+            batches = [...batches, fallbackBatch];
+            console.info("[meai-orchestrator]", JSON.stringify({ event: "search_fallback_recovered", resultCount: fallbackBatch.results.length }));
+          }
+        } catch (fallbackError) {
+          console.info("[meai-orchestrator]", JSON.stringify({ event: "search_fallback_unavailable", reason: fallbackError instanceof Error ? fallbackError.message.slice(0, 100) : "unknown" }));
+        }
+      }
       // Round-robin results across the product-specific query batches. A flat
       // slice would let the first vendor's search results crowd out every other
       // product before the evidence audit even sees them.
